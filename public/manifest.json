@@ -1,0 +1,14 @@
+{
+  "name": "Doodh Ledger",
+  "short_name": "Doodh Ledger",
+  "description": "Live inventory and sales tracking for your dairy shop",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#F1F5F0",
+  "theme_color": "#1F6F5C",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}
