@@ -145,6 +145,13 @@ function categoryOrder(products) {
   const order = ["Dairy", "Sweets"];
   return [...order.filter((c) => set.has(c)), ...[...set].filter((c) => !order.includes(c))];
 }
+// A product's sellable unit options: always a primary one, plus an optional
+// second unit (e.g. a sweet sold both by the kg and by the piece).
+function unitOptions(p) {
+  const opts = [{ key: "primary", unit: p.unit, price: p.price, stock: p.stock, reorderLevel: p.reorderLevel }];
+  if (p.unit2) opts.push({ key: "secondary", unit: p.unit2, price: p.price2 || 0, stock: p.stock2 || 0, reorderLevel: p.reorderLevel2 || 1 });
+  return opts;
+}
 function mapProfile(p) {
   return {
     id: p.id, name: p.name, role: p.role, phone: p.phone || "",
@@ -457,16 +464,24 @@ function ProductPicker({ products, value, onChange }) {
         ))}
       </div>
       <div className="picker-grid">
-        {shown.map((p) => (
-          <button key={p.id} disabled={p.stock <= 0}
-            className={"picker-tile" + (value === p.id ? " selected" : "")}
-            onClick={() => onChange(p.id)}>
-            <Thumb icon={p.icon} size={42} />
-            <div className="picker-name">{p.name}</div>
-            <div className="picker-price mono">{formatINR(p.price)}/{p.unit}</div>
-            {p.stock <= 0 && <div className="picker-oos">Out of stock</div>}
-          </button>
-        ))}
+        {shown.map((p) => {
+          const opts = unitOptions(p);
+          const allOut = opts.every((o) => o.stock <= 0);
+          return (
+            <button key={p.id} disabled={allOut}
+              className={"picker-tile" + (value === p.id ? " selected" : "")}
+              onClick={() => onChange(p.id)}>
+              <Thumb icon={p.icon} size={42} />
+              <div className="picker-name">{p.name}</div>
+              {opts.map((o) => (
+                <div key={o.key} className={"picker-price mono" + (o.key === "secondary" ? " picker-price-alt" : "")}>
+                  {formatINR(o.price)}/{o.unit}
+                </div>
+              ))}
+              {allOut && <div className="picker-oos">Out of stock</div>}
+            </button>
+          );
+        })}
         {shown.length === 0 && <div className="empty-note">No items in this category yet.</div>}
       </div>
     </div>
@@ -477,11 +492,20 @@ function ProductPicker({ products, value, onChange }) {
 
 function ManagerView({ data, persist, activeStaff, tab, setTab }) {
   const [productId, setProductId] = useState(data.products[0]?.id || "");
+  const [unitKey, setUnitKey] = useState("primary");
   const [qty, setQty] = useState(1);
   const [justLogged, setJustLogged] = useState(false);
 
   const product = data.products.find((p) => p.id === productId);
-  const total = product ? product.price * qty : 0;
+  const opts = product ? unitOptions(product) : [];
+  const chosen = opts.find((o) => o.key === unitKey) || opts[0];
+  const total = chosen ? chosen.price * qty : 0;
+
+  function selectProduct(id) {
+    setProductId(id);
+    setUnitKey("primary");
+    setQty(1);
+  }
 
   const mySalesToday = data.sales.filter(
     (s) => s.loggedById === activeStaff?.id && s.timestamp.slice(0, 10) === todayStr()
@@ -489,13 +513,18 @@ function ManagerView({ data, persist, activeStaff, tab, setTab }) {
   const myTotalToday = mySalesToday.reduce((sum, s) => sum + s.total, 0);
 
   async function logSale() {
-    if (!product || qty <= 0 || qty > product.stock) return;
+    if (!product || !chosen || qty <= 0 || qty > chosen.stock) return;
     const sale = {
       id: "sale_" + Date.now(), productId: product.id, productName: product.name,
-      unit: product.unit, qty, pricePerUnit: product.price, total,
+      unit: chosen.unit, qty, pricePerUnit: chosen.price, total,
       timestamp: new Date().toISOString(), loggedById: activeStaff?.id, loggedByName: activeStaff?.name || "Unknown",
     };
-    const nextProducts = data.products.map((p) => p.id === product.id ? { ...p, stock: +(p.stock - qty).toFixed(2) } : p);
+    const nextProducts = data.products.map((p) => {
+      if (p.id !== product.id) return p;
+      return chosen.key === "secondary"
+        ? { ...p, stock2: +(p.stock2 - qty).toFixed(2) }
+        : { ...p, stock: +(p.stock - qty).toFixed(2) };
+    });
     await persist({ ...data, products: nextProducts, sales: [sale, ...data.sales] });
     setQty(1); setJustLogged(true); setTimeout(() => setJustLogged(false), 1800);
   }
@@ -514,20 +543,33 @@ function ManagerView({ data, persist, activeStaff, tab, setTab }) {
             <h2>New sale</h2>
             <div className="form-row">
               <label>Product</label>
-              <ProductPicker products={data.products} value={productId} onChange={(id) => { setProductId(id); setQty(1); }} />
+              <ProductPicker products={data.products} value={productId} onChange={selectProduct} />
             </div>
+            {product && opts.length > 1 && (
+              <div className="form-row">
+                <label>Sell by</label>
+                <div className="chip-row">
+                  {opts.map((o) => (
+                    <button key={o.key} className={unitKey === o.key ? "chip active" : "chip"}
+                      onClick={() => { setUnitKey(o.key); setQty(1); }}>
+                      {o.unit} · {formatINR(o.price)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="form-row">
-              <label>Quantity {product ? `(${product.stock} ${product.unit} in stock)` : ""}</label>
+              <label>Quantity {chosen ? `(${chosen.stock} ${chosen.unit} in stock)` : ""}</label>
               <div className="qty-stepper">
                 <button onClick={() => setQty((q) => Math.max(1, q - 1))}><Minus size={16} /></button>
-                <input type="number" value={qty} min={1} max={product?.stock || 1}
+                <input type="number" value={qty} min={1} max={chosen?.stock || 1}
                   onChange={(e) => setQty(Math.max(0, Number(e.target.value)))} />
-                <button onClick={() => setQty((q) => Math.min(product?.stock || q, q + 1))}><Plus size={16} /></button>
+                <button onClick={() => setQty((q) => Math.min(chosen?.stock || q, q + 1))}><Plus size={16} /></button>
               </div>
             </div>
-            {product && qty > product.stock && <div className="err-text">Only {product.stock} {product.unit} left.</div>}
+            {chosen && qty > chosen.stock && <div className="err-text">Only {chosen.stock} {chosen.unit} left.</div>}
             <div className="sale-total"><span>Total</span><span className="mono">{formatINR(total)}</span></div>
-            <button className="btn-primary wide" disabled={!product || qty <= 0 || qty > product.stock} onClick={logSale}>
+            <button className="btn-primary wide" disabled={!chosen || qty <= 0 || qty > chosen.stock} onClick={logSale}>
               <Check size={16} /> Log sale
             </button>
             {justLogged && <div className="success-toast">Sale logged ✓</div>}
@@ -574,6 +616,31 @@ function ManagerView({ data, persist, activeStaff, tab, setTab }) {
   );
 }
 
+function isLowStock(p) {
+  return p.stock <= p.reorderLevel || (p.unit2 && p.stock2 <= (p.reorderLevel2 || 0));
+}
+
+function ProductStockTile({ p }) {
+  const opts = unitOptions(p);
+  return (
+    <div className="stock-tile">
+      <Thumb icon={p.icon} size={38} />
+      <div className="stock-tile-info">
+        <div className="stock-name">{p.name}</div>
+        {opts.map((o, i) => (
+          <div key={o.key} className={i > 0 ? "second-unit-stock" : undefined}>
+            <div className="stock-qty mono">{o.stock} {o.unit}</div>
+            <StockGauge percent={(o.stock / Math.max(o.reorderLevel * 3, 1)) * 100} />
+            {o.stock <= o.reorderLevel && (
+              <div className="low-flag"><AlertTriangle size={12} /> low stock{i > 0 ? ` (${o.unit})` : ""}</div>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function StockGrid({ products }) {
   const categories = useMemo(() => categoryOrder(products), [products]);
   return (
@@ -582,20 +649,9 @@ function StockGrid({ products }) {
         <div key={cat} className="cat-block">
           <div className="cat-heading">{cat}</div>
           <div className="stock-grid">
-            {products.filter((p) => (p.category || "Other") === cat).map((p) => {
-              const pct = (p.stock / Math.max(p.reorderLevel * 3, 1)) * 100;
-              return (
-                <div key={p.id} className="stock-tile">
-                  <Thumb icon={p.icon} size={38} />
-                  <div className="stock-tile-info">
-                    <div className="stock-name">{p.name}</div>
-                    <div className="stock-qty mono">{p.stock} {p.unit}</div>
-                    <StockGauge percent={pct} />
-                    {p.stock <= p.reorderLevel && <div className="low-flag"><AlertTriangle size={12} /> low stock</div>}
-                  </div>
-                </div>
-              );
-            })}
+            {products.filter((p) => (p.category || "Other") === cat).map((p) => (
+              <ProductStockTile key={p.id} p={p} />
+            ))}
           </div>
         </div>
       ))}
@@ -629,8 +685,8 @@ function StatsPanel({ data }) {
   const todaySales = data.sales.filter((s) => s.timestamp.slice(0, 10) === today);
   const todayRevenue = todaySales.reduce((sum, s) => sum + s.total, 0);
   const todayUnits = todaySales.reduce((sum, s) => sum + s.qty, 0);
-  const stockValue = data.products.reduce((sum, p) => sum + p.stock * p.price, 0);
-  const lowStock = data.products.filter((p) => p.stock <= p.reorderLevel);
+  const stockValue = data.products.reduce((sum, p) => sum + p.stock * p.price + (p.unit2 ? p.stock2 * p.price2 : 0), 0);
+  const lowStock = data.products.filter(isLowStock);
 
   return (
     <div>
@@ -645,16 +701,7 @@ function StatsPanel({ data }) {
         <div className="card">
           <h2><AlertTriangle size={15} style={{ verticalAlign: "-2px" }} /> Reorder soon</h2>
           <div className="stock-grid">
-            {lowStock.map((p) => (
-              <div key={p.id} className="stock-tile">
-                <Thumb icon={p.icon} size={38} />
-                <div className="stock-tile-info">
-                  <div className="stock-name">{p.name}</div>
-                  <div className="stock-qty mono">{p.stock} {p.unit} left</div>
-                  <StockGauge percent={(p.stock / Math.max(p.reorderLevel * 3, 1)) * 100} />
-                </div>
-              </div>
-            ))}
+            {lowStock.map((p) => <ProductStockTile key={p.id} p={p} />)}
           </div>
         </div>
       )}
@@ -756,35 +803,48 @@ function TrendsPanel({ data }) {
 function InventoryPanel({ data, persist }) {
   const [editing, setEditing] = useState(null);
   const [adding, setAdding] = useState(false);
-  const blankForm = { name: "", category: "Dairy", icon: "milk", unit: "L", price: "", stock: "", reorderLevel: "" };
+  const blankForm = { name: "", category: "Dairy", icon: "milk", unit: "L", price: "", stock: "", reorderLevel: "", unit2: "", price2: "", stock2: "", reorderLevel2: "" };
   const [form, setForm] = useState(blankForm);
 
   function startEdit(p) {
     setEditing(p.id);
-    setForm({ name: p.name, category: p.category || "Dairy", icon: p.icon || "other", unit: p.unit, price: p.price, stock: p.stock, reorderLevel: p.reorderLevel });
+    setForm({
+      name: p.name, category: p.category || "Dairy", icon: p.icon || "other", unit: p.unit, price: p.price, stock: p.stock, reorderLevel: p.reorderLevel,
+      unit2: p.unit2 || "", price2: p.price2 ?? "", stock2: p.stock2 ?? "", reorderLevel2: p.reorderLevel2 ?? "",
+    });
   }
   function startAdd() { setAdding(true); setForm(blankForm); }
 
+  function buildProductFields(f) {
+    return {
+      name: f.name.trim(), category: f.category, icon: f.icon, unit: f.unit,
+      price: Number(f.price) || 0, stock: Number(f.stock) || 0, reorderLevel: Number(f.reorderLevel) || 5,
+      unit2: f.unit2 || null,
+      price2: f.unit2 ? Number(f.price2) || 0 : null,
+      stock2: f.unit2 ? Number(f.stock2) || 0 : null,
+      reorderLevel2: f.unit2 ? Number(f.reorderLevel2) || 1 : null,
+    };
+  }
+
   async function saveEdit(id) {
-    const next = data.products.map((p) => p.id === id ? {
-      ...p, name: form.name, category: form.category, icon: form.icon, unit: form.unit,
-      price: Number(form.price), stock: Number(form.stock), reorderLevel: Number(form.reorderLevel)
-    } : p);
+    const next = data.products.map((p) => p.id === id ? { ...p, ...buildProductFields(form) } : p);
     await persist({ ...data, products: next });
     setEditing(null);
   }
   async function saveNew() {
     if (!form.name.trim()) return;
-    const product = {
-      id: "p_" + Date.now(), name: form.name.trim(), category: form.category, icon: form.icon, unit: form.unit,
-      price: Number(form.price) || 0, stock: Number(form.stock) || 0, reorderLevel: Number(form.reorderLevel) || 5,
-    };
+    const product = { id: "p_" + Date.now(), ...buildProductFields(form) };
     await persist({ ...data, products: [...data.products, product] });
     setAdding(false);
   }
   async function removeProduct(id) { await persist({ ...data, products: data.products.filter((p) => p.id !== id) }); }
-  async function quickRestock(id, amount) {
-    const next = data.products.map((p) => p.id === id ? { ...p, stock: Math.max(0, +(p.stock + amount).toFixed(2)) } : p);
+  async function quickRestock(id, amount, key = "primary") {
+    const next = data.products.map((p) => {
+      if (p.id !== id) return p;
+      return key === "secondary"
+        ? { ...p, stock2: Math.max(0, +(p.stock2 + amount).toFixed(2)) }
+        : { ...p, stock: Math.max(0, +(p.stock + amount).toFixed(2)) };
+    });
     await persist({ ...data, products: next });
   }
 
@@ -804,15 +864,30 @@ function InventoryPanel({ data, persist }) {
               <tr key={p.id}>
                 <td><div className="row-with-thumb"><Thumb icon={p.icon} size={30} /> {p.name}</div></td>
                 <td>{p.category || "Other"}</td>
-                <td className="mono">{formatINR(p.price)}/{p.unit}</td>
+                <td className="mono">
+                  {formatINR(p.price)}/{p.unit}
+                  {p.unit2 && <div className="second-unit-badge">+ {formatINR(p.price2)}/{p.unit2}</div>}
+                </td>
                 <td className="mono">
                   {p.stock} {p.unit}
                   <span className="restock-btns">
                     <button onClick={() => quickRestock(p.id, 10)} title="Restock +10"><Plus size={12} /></button>
                     <button onClick={() => quickRestock(p.id, -10)} title="Remove 10"><Minus size={12} /></button>
                   </span>
+                  {p.unit2 && (
+                    <div className="second-unit-badge">
+                      + {p.stock2} {p.unit2}
+                      <span className="restock-btns">
+                        <button onClick={() => quickRestock(p.id, 10, "secondary")} title="Restock +10"><Plus size={12} /></button>
+                        <button onClick={() => quickRestock(p.id, -10, "secondary")} title="Remove 10"><Minus size={12} /></button>
+                      </span>
+                    </div>
+                  )}
                 </td>
-                <td className="mono">{p.reorderLevel} {p.unit}</td>
+                <td className="mono">
+                  {p.reorderLevel} {p.unit}
+                  {p.unit2 && <div className="second-unit-badge">+ {p.reorderLevel2} {p.unit2}</div>}
+                </td>
                 <td className="row-actions">
                   <button onClick={() => startEdit(p)}><Pencil size={14} /></button>
                   <button onClick={() => removeProduct(p.id)}><Trash2 size={14} /></button>
@@ -827,24 +902,49 @@ function InventoryPanel({ data, persist }) {
 }
 
 function ProductForm({ form, setForm, onCancel, onSave, saveLabel }) {
+  function toggleSecondUnit() {
+    if (form.unit2) setForm({ ...form, unit2: "", price2: "", stock2: "", reorderLevel2: "" });
+    else setForm({ ...form, unit2: UNITS.find((u) => u !== form.unit) || "pc", price2: "", stock2: "", reorderLevel2: "" });
+  }
   return (
-    <div className="inline-form">
-      <input placeholder="Product name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-      <select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
-        {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
-      </select>
-      <select value={form.icon} onChange={(e) => setForm({ ...form, icon: e.target.value })}>
-        {ICON_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-      </select>
-      <select value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })}>
-        {UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
-      </select>
-      <input type="number" placeholder="Price" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} />
-      <input type="number" placeholder="Stock" value={form.stock} onChange={(e) => setForm({ ...form, stock: e.target.value })} />
-      <input type="number" placeholder="Reorder at" value={form.reorderLevel} onChange={(e) => setForm({ ...form, reorderLevel: e.target.value })} />
-      <div className="inline-preview"><Thumb icon={form.icon} size={30} /></div>
-      <button className="btn-ghost" onClick={onCancel}><X size={14} /></button>
-      <button className="btn-primary" onClick={onSave}><Check size={14} /> {saveLabel}</button>
+    <div className="product-form-wrap">
+      <div className="inline-form">
+        <input placeholder="Product name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+        <select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
+          {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
+        <select value={form.icon} onChange={(e) => setForm({ ...form, icon: e.target.value })}>
+          {ICON_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+        </select>
+        <select value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })}>
+          {UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
+        </select>
+        <input type="number" placeholder="Price" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} />
+        <input type="number" placeholder="Stock" value={form.stock} onChange={(e) => setForm({ ...form, stock: e.target.value })} />
+        <input type="number" placeholder="Reorder at" value={form.reorderLevel} onChange={(e) => setForm({ ...form, reorderLevel: e.target.value })} />
+        <div className="inline-preview"><Thumb icon={form.icon} size={30} /></div>
+      </div>
+
+      <label className="second-unit-toggle">
+        <input type="checkbox" checked={!!form.unit2} onChange={toggleSecondUnit} />
+        Also sell by a second unit (e.g. piece alongside kg)
+      </label>
+
+      {form.unit2 && (
+        <div className="inline-form second-unit-row">
+          <select value={form.unit2} onChange={(e) => setForm({ ...form, unit2: e.target.value })}>
+            {UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
+          </select>
+          <input type="number" placeholder="Price (2nd unit)" value={form.price2} onChange={(e) => setForm({ ...form, price2: e.target.value })} />
+          <input type="number" placeholder="Stock (2nd unit)" value={form.stock2} onChange={(e) => setForm({ ...form, stock2: e.target.value })} />
+          <input type="number" placeholder="Reorder at (2nd unit)" value={form.reorderLevel2} onChange={(e) => setForm({ ...form, reorderLevel2: e.target.value })} />
+        </div>
+      )}
+
+      <div className="inline-form">
+        <button className="btn-ghost" onClick={onCancel}><X size={14} /></button>
+        <button className="btn-primary" onClick={onSave}><Check size={14} /> {saveLabel}</button>
+      </div>
     </div>
   );
 }
@@ -1073,6 +1173,12 @@ const css = `
 .inline-form { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:8px 0; }
 .inline-form input, .inline-form select { padding:8px 9px; border-radius:7px; border:1px solid var(--line-strong); font-size:13px; font-family:inherit; min-width:90px; flex:1 1 100px; }
 .inline-preview { display:flex; align-items:center; }
+.product-form-wrap { display:flex; flex-direction:column; }
+.second-unit-toggle { display:flex; align-items:center; gap:7px; font-size:12.5px; color:var(--ink-soft); margin: 2px 0 6px; cursor:pointer; }
+.second-unit-row { background: var(--bg); border-radius:8px; padding:8px; margin-bottom:4px; }
+.second-unit-badge { font-size:10.5px; color:var(--ink-soft); margin-top:3px; display:flex; align-items:center; gap:4px; }
+.second-unit-stock { margin-top:7px; padding-top:7px; border-top:1px dashed var(--line-strong); }
+.picker-price-alt { color:var(--ink-soft); }
 
 .picker-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(96px,1fr)); gap:8px; margin-top:10px; }
 .picker-tile { display:flex; flex-direction:column; align-items:center; gap:5px; padding:10px 8px; border-radius:11px; border:1.5px solid var(--line); background:#fff; cursor:pointer; text-align:center; }
