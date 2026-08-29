@@ -1,4 +1,4 @@
-# Doodh Ledger
+# Sahiwal Dairy Shop
 
 Live inventory & sales tracking for a dairy shop — admin console (inventory, staff,
 stats) and a manager sales-logging screen, backed by Supabase so every device sees
@@ -40,7 +40,7 @@ password. This is how you'll sign in as admin.
 ## 5. Configure and run the app locally
 
 ```bash
-cd doodh-ledger
+cd sahiwal-dairy-shop
 cp .env.example .env.local
 # edit .env.local and paste in your Project URL + anon key
 npm install
@@ -77,12 +77,12 @@ sales-logging screen (never inventory or other admin controls).
 ## 8. Push to GitHub
 
 ```bash
-cd doodh-ledger
+cd sahiwal-dairy-shop
 git init
 git add .
-git commit -m "Doodh Ledger — initial version"
+git commit -m "Sahiwal Dairy Shop — initial version"
 git branch -M main
-git remote add origin https://github.com/YOUR-USERNAME/doodh-ledger.git
+git remote add origin https://github.com/YOUR-USERNAME/sahiwal-dairy-shop.git
 git push -u origin main
 ```
 
@@ -95,7 +95,7 @@ git push -u origin main
 3. Under **Environment Variables**, add:
    - `VITE_SUPABASE_URL`
    - `VITE_SUPABASE_ANON_KEY`
-4. **Deploy**. You'll get a permanent URL like `doodh-ledger.vercel.app`.
+4. **Deploy**. You'll get a permanent URL like `sahiwal-dairy-shop.vercel.app`.
 
 ## 10. Install it on phones / tablets
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = "doodh-ledger-v1";
+const CACHE_NAME = "sahiwal-dairy-shop-v1";
 const APP_SHELL = ["/", "/index.html", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
