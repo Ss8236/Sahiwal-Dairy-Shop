@@ -10,7 +10,7 @@ import {
 } from "recharts";
 
 const UNITS = ["L", "kg", "pc", "dozen", "pair"];
-const CATEGORIES = ["Dairy", "Sweets", "Other"];
+const CATEGORIES = ["Dairy", "Sweets", "Snacks", "Drinks", "Others"];
 
 const ICON_OPTIONS = [
   { value: "milk", label: "Milk Bottle" },
@@ -141,8 +141,8 @@ function buildStaffSeries(sales, metric) {
     .sort((a, b) => (metric === "txns" ? b.txns - a.txns : b.revenue - a.revenue));
 }
 function categoryOrder(products) {
-  const set = new Set(products.map((p) => p.category || "Other"));
-  const order = ["Dairy", "Sweets"];
+  const set = new Set(products.map((p) => p.category || "Others"));
+  const order = ["Dairy", "Sweets", "Snacks", "Drinks", "Others"];
   return [...order.filter((c) => set.has(c)), ...[...set].filter((c) => !order.includes(c))];
 }
 // A product's sellable unit options: always a primary one, plus an optional
@@ -454,7 +454,7 @@ function ProductPicker({ products, value, onChange }) {
   const categories = useMemo(() => categoryOrder(products), [products]);
   const [cat, setCat] = useState(categories[0] || "Dairy");
   useEffect(() => { if (categories.length && !categories.includes(cat)) setCat(categories[0]); }, [categories]);
-  const shown = products.filter((p) => (p.category || "Other") === cat);
+  const shown = products.filter((p) => (p.category || "Others") === cat);
 
   return (
     <div>
@@ -649,7 +649,7 @@ function StockGrid({ products }) {
         <div key={cat} className="cat-block">
           <div className="cat-heading">{cat}</div>
           <div className="stock-grid">
-            {products.filter((p) => (p.category || "Other") === cat).map((p) => (
+            {products.filter((p) => (p.category || "Others") === cat).map((p) => (
               <ProductStockTile key={p.id} p={p} />
             ))}
           </div>
@@ -863,7 +863,7 @@ function InventoryPanel({ data, persist }) {
             ) : (
               <tr key={p.id}>
                 <td><div className="row-with-thumb"><Thumb icon={p.icon} size={30} /> {p.name}</div></td>
-                <td>{p.category || "Other"}</td>
+                <td>{p.category || "Others"}</td>
                 <td className="mono">
                   {formatINR(p.price)}/{p.unit}
                   {p.unit2 && <div className="second-unit-badge">+ {formatINR(p.price2)}/{p.unit2}</div>}
