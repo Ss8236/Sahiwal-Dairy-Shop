@@ -9,7 +9,7 @@ import {
   Tooltip, ResponsiveContainer
 } from "recharts";
 
-const UNITS = ["L", "kg", "pc", "dozen"];
+const UNITS = ["L", "kg", "pc", "dozen", "pair"];
 const CATEGORIES = ["Dairy", "Sweets", "Other"];
 
 const ICON_OPTIONS = [
