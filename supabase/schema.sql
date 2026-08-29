@@ -1,4 +1,4 @@
--- Doodh Ledger — Supabase schema
+-- Sahiwal Dairy Shop — Supabase schema
 -- Run this once in your Supabase project's SQL Editor (Dashboard -> SQL Editor -> New query).
 
 -- 1. Staff profiles: one row per staff member, linked to their Supabase Auth account.
