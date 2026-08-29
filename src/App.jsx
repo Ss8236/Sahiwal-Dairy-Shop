@@ -384,7 +384,7 @@ export default function DairyShopApp() {
         <div className="brand">
           <Milk size={22} />
           <div>
-            <div className="brand-name">Doodh Ledger</div>
+            <div className="brand-name">Sahiwal Dairy &amp; Sweets Shop</div>
             <div className="brand-sub">{role === "admin" ? "Admin console" : `Sales desk · ${activeStaff.name}`}</div>
           </div>
         </div>
@@ -424,7 +424,7 @@ function SignInForm({ onLogin, error }) {
     <div className="gate">
       <div className="gate-card">
         <div className="gate-mark"><Milk size={26} /></div>
-        <h1>Doodh Ledger</h1>
+        <h1>Sahiwal Dairy &amp; Sweets Shop</h1>
         <p className="gate-tag">Live inventory &amp; sales for your dairy counter</p>
         <div className="gate-form">
           <label>Email</label>
