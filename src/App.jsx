@@ -140,6 +140,28 @@ function buildStaffSeries(sales, metric) {
     .map(([name, v]) => ({ name, revenue: v.revenue, txns: v.txns }))
     .sort((a, b) => (metric === "txns" ? b.txns - a.txns : b.revenue - a.revenue));
 }
+function saleGroupLabel(date, groupBy) {
+  if (groupBy === "day") return date.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "short", year: "numeric" });
+  if (groupBy === "week") { const w = isoWeekInfo(date); return `Week ${w.week}, ${w.year}`; }
+  return date.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+}
+function groupSales(sales, groupBy) {
+  const map = {};
+  sales.forEach((s) => {
+    const d = new Date(s.timestamp);
+    const key = periodKey(d, groupBy);
+    if (!map[key]) map[key] = { key, label: saleGroupLabel(d, groupBy), sales: [], revenue: 0 };
+    map[key].sales.push(s);
+    map[key].revenue += s.total;
+  });
+  return Object.values(map).sort((a, b) => new Date(b.sales[0].timestamp) - new Date(a.sales[0].timestamp));
+}
+// Converts an ISO timestamp to the "YYYY-MM-DDTHH:mm" format <input type="datetime-local"> needs.
+function toLocalInputValue(isoString) {
+  const d = new Date(isoString);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 function categoryOrder(products) {
   const set = new Set(products.map((p) => p.category || "Others"));
   const order = ["Dairy", "Sweets", "Snacks", "Drinks", "Others"];
@@ -675,7 +697,7 @@ function AdminView({ data, persist, tab, setTab, onAddStaff, onUpdateStaff, onRe
       {tab === "inventory" && <InventoryPanel data={data} persist={persist} />}
       {tab === "staff" && <StaffPanel data={data} onAddStaff={onAddStaff} onUpdateStaff={onUpdateStaff} onRemoveStaff={onRemoveStaff} />}
       {tab === "trends" && <TrendsPanel data={data} />}
-      {tab === "sales" && <SalesLogPanel data={data} />}
+      {tab === "sales" && <SalesLogPanel data={data} persist={persist} />}
     </div>
   );
 }
@@ -1027,24 +1049,166 @@ function StaffForm({ form, setForm, onCancel, onSave, saveLabel, showUidEmail, e
   );
 }
 
-function SalesLogPanel({ data }) {
-  const sorted = [...data.sales].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+function SalesLogPanel({ data, persist }) {
+  const [groupBy, setGroupBy] = useState("day");
+  const [editingId, setEditingId] = useState(null);
+
+  const sorted = [...data.sales].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)).slice(0, 500);
+  const groups = useMemo(() => groupSales(sorted, groupBy), [sorted, groupBy]);
+
+  function unitKeyFor(product, unit) {
+    return product && product.unit2 && unit === product.unit2 ? "secondary" : "primary";
+  }
+
+  // Applies (or reverses) a sale's effect on stock. `sign` is +1 to restore
+  // stock (undoing a sale) or -1 to deduct it (applying a sale).
+  function adjustStock(products, productId, unit, qty, sign) {
+    const product = products.find((p) => p.id === productId);
+    if (!product) return products; // product was deleted since — nothing to adjust
+    const key = unitKeyFor(product, unit);
+    return products.map((p) => {
+      if (p.id !== productId) return p;
+      return key === "secondary"
+        ? { ...p, stock2: Math.max(0, +(p.stock2 + sign * qty).toFixed(2)) }
+        : { ...p, stock: Math.max(0, +(p.stock + sign * qty).toFixed(2)) };
+    });
+  }
+
+  async function saveEditedSale(saleId, form) {
+    const original = data.sales.find((s) => s.id === saleId);
+    const newProduct = data.products.find((p) => p.id === form.productId);
+    if (!newProduct) return;
+
+    // Restore whatever the original sale had deducted, then deduct the corrected amount.
+    let nextProducts = adjustStock(data.products, original.productId, original.unit, original.qty, +1);
+    nextProducts = adjustStock(nextProducts, form.productId, form.unit, Number(form.qty), -1);
+
+    const staffMatch = data.staff.find((s) => s.id === form.loggedById);
+    const updatedSale = {
+      ...original,
+      productId: newProduct.id,
+      productName: newProduct.name,
+      unit: form.unit,
+      qty: Number(form.qty),
+      pricePerUnit: Number(form.pricePerUnit),
+      total: Number(form.qty) * Number(form.pricePerUnit),
+      timestamp: new Date(form.timestampLocal).toISOString(),
+      loggedById: staffMatch ? staffMatch.id : original.loggedById,
+      loggedByName: staffMatch ? staffMatch.name : form.loggedByName,
+    };
+    const nextSales = data.sales.map((s) => (s.id === saleId ? updatedSale : s));
+    await persist({ ...data, products: nextProducts, sales: nextSales });
+    setEditingId(null);
+  }
+
+  async function deleteSale(saleId) {
+    const original = data.sales.find((s) => s.id === saleId);
+    if (!window.confirm(`Delete this sale (${original.productName}, ${formatINR(original.total)})? This restores the stock it used.`)) return;
+    const nextProducts = adjustStock(data.products, original.productId, original.unit, original.qty, +1);
+    const nextSales = data.sales.filter((s) => s.id !== saleId);
+    await persist({ ...data, products: nextProducts, sales: nextSales });
+  }
+
   return (
     <div className="card">
-      <h2>Full sales log</h2>
-      <table className="tbl">
-        <thead><tr><th>Date</th><th>Time</th><th>Product</th><th>Qty</th><th>Total</th><th>Logged by</th></tr></thead>
-        <tbody>
-          {sorted.slice(0, 200).map((s) => (
-            <tr key={s.id}>
-              <td>{new Date(s.timestamp).toLocaleDateString("en-IN")}</td>
-              <td>{new Date(s.timestamp).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</td>
-              <td>{s.productName}</td><td className="mono">{s.qty}{s.unit}</td><td className="mono">{formatINR(s.total)}</td><td>{s.loggedByName}</td>
-            </tr>
+      <div className="card-head-row">
+        <h2>Full sales log</h2>
+        <div className="chip-row">
+          {["day", "week", "month"].map((g) => (
+            <button key={g} className={groupBy === g ? "chip active" : "chip"} onClick={() => setGroupBy(g)}>
+              {g.charAt(0).toUpperCase() + g.slice(1)}
+            </button>
           ))}
-          {sorted.length === 0 && <tr><td colSpan={6} className="empty-note">No sales recorded yet.</td></tr>}
-        </tbody>
-      </table>
+        </div>
+      </div>
+      <p className="hint-text">Editing a sale automatically corrects the stock it affected — no need to fix inventory separately.</p>
+
+      {groups.length === 0 && <div className="empty-note">No sales recorded yet.</div>}
+
+      {groups.map((g) => (
+        <div key={g.key} className="sales-group">
+          <div className="sales-group-header">
+            <span>{g.label}</span>
+            <span className="mono">{g.sales.length} sale{g.sales.length !== 1 ? "s" : ""} · {formatINR(g.revenue)}</span>
+          </div>
+          <table className="tbl">
+            <thead><tr><th>Date</th><th>Time</th><th>Product</th><th>Qty</th><th>Total</th><th>Logged by</th><th></th></tr></thead>
+            <tbody>
+              {g.sales.map((s) => (
+                editingId === s.id ? (
+                  <tr key={s.id}><td colSpan={7}>
+                    <SaleEditForm sale={s} data={data} onCancel={() => setEditingId(null)} onSave={(form) => saveEditedSale(s.id, form)} />
+                  </td></tr>
+                ) : (
+                  <tr key={s.id}>
+                    <td>{new Date(s.timestamp).toLocaleDateString("en-IN")}</td>
+                    <td>{new Date(s.timestamp).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</td>
+                    <td>{s.productName}</td>
+                    <td className="mono">{s.qty}{s.unit}</td>
+                    <td className="mono">{formatINR(s.total)}</td>
+                    <td>{s.loggedByName}</td>
+                    <td className="row-actions">
+                      <button onClick={() => setEditingId(s.id)}><Pencil size={14} /></button>
+                      <button onClick={() => deleteSale(s.id)}><Trash2 size={14} /></button>
+                    </td>
+                  </tr>
+                )
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function SaleEditForm({ sale, data, onCancel, onSave }) {
+  const initialProduct = data.products.find((p) => p.id === sale.productId);
+  const [form, setForm] = useState({
+    productId: sale.productId,
+    unit: sale.unit,
+    qty: sale.qty,
+    pricePerUnit: sale.pricePerUnit,
+    loggedById: sale.loggedById || "",
+    loggedByName: sale.loggedByName,
+    timestampLocal: toLocalInputValue(sale.timestamp),
+  });
+
+  const product = data.products.find((p) => p.id === form.productId) || initialProduct;
+  const opts = product ? unitOptions(product) : [];
+
+  function selectProduct(id) {
+    const p = data.products.find((x) => x.id === id);
+    const first = p ? unitOptions(p)[0] : null;
+    setForm({ ...form, productId: id, unit: first ? first.unit : "", pricePerUnit: first ? first.price : 0 });
+  }
+
+  return (
+    <div className="inline-form">
+      <select value={form.productId} onChange={(e) => selectProduct(e.target.value)}>
+        {!product && <option value={sale.productId}>{sale.productName} (deleted)</option>}
+        {data.products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </select>
+      {opts.length > 0 && (
+        <select value={form.unit} onChange={(e) => {
+          const o = opts.find((x) => x.unit === e.target.value);
+          setForm({ ...form, unit: e.target.value, pricePerUnit: o ? o.price : form.pricePerUnit });
+        }}>
+          {opts.map((o) => <option key={o.key} value={o.unit}>{o.unit}</option>)}
+        </select>
+      )}
+      <input type="number" placeholder="Qty" value={form.qty} onChange={(e) => setForm({ ...form, qty: e.target.value })} />
+      <input type="number" placeholder="Price/unit" value={form.pricePerUnit} onChange={(e) => setForm({ ...form, pricePerUnit: e.target.value })} />
+      <select value={form.loggedById} onChange={(e) => {
+        const s = data.staff.find((x) => x.id === e.target.value);
+        setForm({ ...form, loggedById: e.target.value, loggedByName: s ? s.name : form.loggedByName });
+      }}>
+        {!data.staff.find((s) => s.id === form.loggedById) && <option value={form.loggedById}>{form.loggedByName}</option>}
+        {data.staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+      </select>
+      <input type="datetime-local" value={form.timestampLocal} onChange={(e) => setForm({ ...form, timestampLocal: e.target.value })} />
+      <button className="btn-ghost" onClick={onCancel}><X size={14} /></button>
+      <button className="btn-primary" onClick={() => onSave(form)}><Check size={14} /> Save</button>
     </div>
   );
 }
@@ -1188,6 +1352,10 @@ const css = `
 .picker-name { font-size:11.5px; font-weight:600; line-height:1.2; }
 .picker-price { font-size:10.5px; color:var(--ink-soft); }
 .picker-oos { font-size:9.5px; color:var(--warn); font-weight:600; }
+
+.sales-group { margin-bottom: 20px; }
+.sales-group:last-child { margin-bottom: 0; }
+.sales-group-header { display:flex; justify-content:space-between; align-items:baseline; padding: 6px 2px; margin-bottom:4px; background: var(--bg); border-radius:8px; padding:8px 10px; font-size:12.5px; font-weight:700; color:var(--primary); font-family:'Space Grotesk', sans-serif; }
 
 /* Tablet & phone comfort: bigger tap targets, no accidental zoom on inputs */
 @media (max-width: 600px) {
