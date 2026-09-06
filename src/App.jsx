@@ -9,7 +9,7 @@ import {
   Tooltip, ResponsiveContainer
 } from "recharts";
 
-const UNIT_SUGGESTIONS = ["L", "1L", "750ml", "500ml", "250ml", "200ml", "kg", "pc", "dozen", "pair"];
+const UNIT_SUGGESTIONS = ["L", "1L", "750ml", "500ml", "300ml", "250ml", "200ml", "kg", "pc", "dozen", "pair"];
 // Any product may have one or more sellable "variants" (size/unit + its own
 // price, stock and reorder level) — e.g. a water bottle sold as 1L, 750ml,
 // 500ml and 200ml, each tracked separately. Older products saved before this
@@ -44,6 +44,9 @@ const ICON_OPTIONS = [
   { value: "peda", label: "Peda" },
   { value: "rasmalai", label: "Rasmalai" },
   { value: "soanpapdi", label: "Soan Papdi" },
+  { value: "water", label: "Water Bottle" },
+  { value: "colddrink", label: "Cold Drink Can" },
+  { value: "snacks", label: "Snack Packet" },
   { value: "other", label: "Other / Generic" },
 ];
 
@@ -215,6 +218,9 @@ const ICONS = {
   peda: { bg: "#FBE9CE", fg: "#C98A2B", shape: "ellipse" },
   rasmalai: { bg: "#FFF9EC", fg: "#F0DFA9", shape: "disc" },
   soanpapdi: { bg: "#FFF6DC", fg: "#E8C25B", shape: "bar" },
+  water: { bg: "#E6F6FA", fg: "#1F93AE", shape: "waterbottle" },
+  colddrink: { bg: "#FDEBEE", fg: "#D6435B", shape: "can" },
+  snacks: { bg: "#FFF3DE", fg: "#D98A2E", shape: "packet" },
   other: { bg: "#EFEFEF", fg: "#9B9B9B", shape: "box" },
 };
 
@@ -268,6 +274,19 @@ function ShapeSVG({ fg, shape }) {
       <line x1="18" y1="14" x2="18" y2="26" stroke={fg} strokeWidth="1" />
       <line x1="24" y1="14" x2="24" y2="26" stroke={fg} strokeWidth="1" />
       <line x1="30" y1="14" x2="30" y2="26" stroke={fg} strokeWidth="1" />
+    </g>);
+    case "waterbottle": return (<g>
+      <path d="M17 4h6v5l3 3v20a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2V12l3-3z" fill={fg} opacity="0.22" stroke={fg} strokeWidth="1.6" />
+      <path d="M13 21c2 1.5 4-1 6 0s4-1 6 0" fill="none" stroke={fg} strokeWidth="1.3" />
+    </g>);
+    case "can": return (<g>
+      <rect x="11" y="9" width="18" height="24" rx="4" fill={fg} opacity="0.45" stroke={fg} strokeWidth="1.6" />
+      <ellipse cx="20" cy="9" rx="9" ry="2.2" fill={fg} opacity="0.85" />
+      <ellipse cx="20" cy="33" rx="9" ry="2" fill={fg} opacity="0.5" />
+    </g>);
+    case "packet": return (<g>
+      <path d="M12 14 L14 9 Q20 5 26 9 L28 14 L27 33 Q20 36.5 13 33 Z" fill={fg} opacity="0.4" stroke={fg} strokeWidth="1.6" />
+      <line x1="13.5" y1="16.5" x2="26.5" y2="16.5" stroke={fg} strokeWidth="1.2" />
     </g>);
     default: return <rect x="10" y="10" width="20" height="20" rx="4" fill={fg} opacity="0.4" stroke={fg} strokeWidth="1.6" />;
   }
