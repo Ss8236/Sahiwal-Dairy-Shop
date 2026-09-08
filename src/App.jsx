@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo } from "react";
 import { supabase } from "./supabaseClient";
 import {
   Milk, Package, Users, TrendingUp, Plus, Minus, Trash2, LogOut,
-  AlertTriangle, IndianRupee, Clock, Pencil, X, Check
+  AlertTriangle, IndianRupee, Clock, Pencil, X, Check, Printer, Banknote, Smartphone, MessageCircle, Download
 } from "lucide-react";
 import {
   LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid,
@@ -10,6 +10,8 @@ import {
 } from "recharts";
 
 const UNIT_SUGGESTIONS = ["L", "1L", "750ml", "500ml", "300ml", "250ml", "200ml", "kg", "pc", "dozen", "pair"];
+const PAYMENT_METHODS = ["Cash", "Online"];
+const SHOP_NAME = "Sahiwal Dairy & Sweets Shop";
 // Any product may have one or more sellable "variants" (size/unit + its own
 // price, stock and reorder level) — e.g. a water bottle sold as 1L, 750ml,
 // 500ml and 200ml, each tracked separately. Older products saved before this
@@ -321,6 +323,7 @@ export default function DairyShopApp() {
   const [profile, setProfile] = useState(null);
   const [shopData, setShopData] = useState({ products: [], sales: [] });
   const [staffList, setStaffList] = useState([]);
+  const [customers, setCustomers] = useState([]);
   const [tab, setTab] = useState("overview");
   const [authError, setAuthError] = useState("");
   const [saveError, setSaveError] = useState(false);
@@ -336,7 +339,7 @@ export default function DairyShopApp() {
       const { data: listener } = supabase.auth.onAuthStateChange((_event, sess2) => {
         setSession(sess2);
         if (sess2) bootstrapUser(sess2);
-        else { setProfile(null); setShopData({ products: [], sales: [] }); setStaffList([]); }
+        else { setProfile(null); setShopData({ products: [], sales: [] }); setStaffList([]); setCustomers([]); }
       });
       subscription = listener.subscription;
     })();
@@ -378,11 +381,39 @@ export default function DairyShopApp() {
     setShopData({ products: normalizeProducts(sd.payload.products), sales: sd.payload.sales || [] });
 
     await refreshStaff();
+    await refreshCustomers();
   }
 
   async function refreshStaff() {
     const { data: rows } = await supabase.from("staff_profiles").select("*");
     setStaffList((rows || []).map(mapProfile));
+  }
+
+  async function refreshCustomers() {
+    const { data: rows } = await supabase.from("customers").select("*").order("last_seen", { ascending: false });
+    setCustomers(rows || []);
+  }
+
+  // Looks up a customer by phone number; creates a new record or updates
+  // their visit count/consent if they already exist. Never downgrades a
+  // customer from "consented" back to "not consented" just because a later
+  // sale left the checkbox unticked — consent, once given, stays given
+  // unless the customer is edited directly.
+  async function saveCustomer(phoneRaw, name, consent) {
+    const phone = (phoneRaw || "").replace(/\D/g, "");
+    if (!phone) return;
+    const { data: existing } = await supabase.from("customers").select("*").eq("phone", phone).maybeSingle();
+    if (existing) {
+      await supabase.from("customers").update({
+        name: name || existing.name,
+        consent_marketing: existing.consent_marketing || !!consent,
+        last_seen: new Date().toISOString(),
+        visit_count: (existing.visit_count || 1) + 1,
+      }).eq("id", existing.id);
+    } else {
+      await supabase.from("customers").insert({ phone, name: name || null, consent_marketing: !!consent });
+    }
+    await refreshCustomers();
   }
 
   async function persist(next) {
@@ -453,9 +484,9 @@ export default function DairyShopApp() {
         </div>
       </div>
       {role === "admin"
-        ? <AdminView data={data} persist={persist} tab={tab} setTab={setTab}
+        ? <AdminView data={data} persist={persist} tab={tab} setTab={setTab} customers={customers}
             onAddStaff={addStaffProfile} onUpdateStaff={updateStaffProfile} onRemoveStaff={removeStaffProfile} />
-        : <ManagerView data={data} persist={persist} activeStaff={activeStaff} tab={tab} setTab={setTab} />}
+        : <ManagerView data={data} persist={persist} activeStaff={activeStaff} tab={tab} setTab={setTab} onSaveCustomer={saveCustomer} />}
     </Shell>
   );
 }
@@ -548,16 +579,22 @@ function ProductPicker({ products, value, onChange }) {
 
 /* ---------------- manager view ---------------- */
 
-function ManagerView({ data, persist, activeStaff, tab, setTab }) {
+function ManagerView({ data, persist, activeStaff, tab, setTab, onSaveCustomer }) {
   const [productId, setProductId] = useState(data.products[0]?.id || "");
   const [unitKey, setUnitKey] = useState(0);
   const [qty, setQty] = useState(1);
+  const [paymentMethod, setPaymentMethod] = useState("Cash");
   const [justLogged, setJustLogged] = useState(false);
+  const [receiptTime, setReceiptTime] = useState(new Date());
+  const [customerPhone, setCustomerPhone] = useState("");
+  const [customerName, setCustomerName] = useState("");
+  const [customerConsent, setCustomerConsent] = useState(false);
 
   const product = data.products.find((p) => p.id === productId);
   const opts = product ? unitOptions(product) : [];
   const chosen = opts.find((o) => o.key === unitKey) || opts[0];
   const total = chosen ? chosen.price * qty : 0;
+  const phoneDigits = customerPhone.replace(/\D/g, "");
 
   function selectProduct(id) {
     setProductId(id);
@@ -574,7 +611,7 @@ function ManagerView({ data, persist, activeStaff, tab, setTab }) {
     if (!product || !chosen || qty <= 0 || qty > chosen.stock) return;
     const sale = {
       id: "sale_" + Date.now(), productId: product.id, productName: product.name,
-      unit: chosen.unit, qty, pricePerUnit: chosen.price, total,
+      unit: chosen.unit, qty, pricePerUnit: chosen.price, total, paymentMethod,
       timestamp: new Date().toISOString(), loggedById: activeStaff?.id, loggedByName: activeStaff?.name || "Unknown",
     };
     const nextProducts = data.products.map((p) => {
@@ -584,6 +621,35 @@ function ManagerView({ data, persist, activeStaff, tab, setTab }) {
     });
     await persist({ ...data, products: nextProducts, sales: [sale, ...data.sales] });
     setQty(1); setJustLogged(true); setTimeout(() => setJustLogged(false), 1800);
+    setCustomerPhone(""); setCustomerName(""); setCustomerConsent(false);
+  }
+
+  function printBill() {
+    setReceiptTime(new Date());
+    // Give React a tick to render the updated receipt timestamp before the
+    // print dialog opens, since window.print() reads the DOM synchronously.
+    setTimeout(() => window.print(), 50);
+  }
+
+  function billMessageText() {
+    const now = new Date();
+    return [
+      `*${SHOP_NAME}*`,
+      `${now.toLocaleDateString("en-IN")} ${now.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`,
+      "",
+      `${product ? product.name : ""} — ${qty}${chosen ? chosen.unit : ""} x ${chosen ? formatINR(chosen.price) : ""}`,
+      `Total: ${formatINR(total)}`,
+      `Payment: ${paymentMethod}`,
+      "",
+      "Thank you for shopping with us!",
+    ].join("\n");
+  }
+
+  function sendWhatsApp() {
+    if (phoneDigits.length !== 10) return;
+    const url = `https://wa.me/91${phoneDigits}?text=${encodeURIComponent(billMessageText())}`;
+    window.open(url, "_blank");
+    onSaveCustomer(phoneDigits, customerName.trim(), customerConsent);
   }
 
   return (
@@ -624,12 +690,61 @@ function ManagerView({ data, persist, activeStaff, tab, setTab }) {
                 <button onClick={() => setQty((q) => Math.min(chosen?.stock || q, q + 1))}><Plus size={16} /></button>
               </div>
             </div>
+            <div className="form-row">
+              <label>Payment</label>
+              <div className="chip-row">
+                <button className={paymentMethod === "Cash" ? "chip active" : "chip"} onClick={() => setPaymentMethod("Cash")}>
+                  <Banknote size={13} style={{ verticalAlign: "-2px", marginRight: 4 }} />Cash
+                </button>
+                <button className={paymentMethod === "Online" ? "chip active" : "chip"} onClick={() => setPaymentMethod("Online")}>
+                  <Smartphone size={13} style={{ verticalAlign: "-2px", marginRight: 4 }} />Online
+                </button>
+              </div>
+            </div>
             {chosen && qty > chosen.stock && <div className="err-text">Only {chosen.stock} {chosen.unit} left.</div>}
             <div className="sale-total"><span>Total</span><span className="mono">{formatINR(total)}</span></div>
-            <button className="btn-primary wide" disabled={!chosen || qty <= 0 || qty > chosen.stock} onClick={logSale}>
-              <Check size={16} /> Log sale
-            </button>
+            <div className="sale-actions-row">
+              <button className="btn-primary wide" disabled={!chosen || qty <= 0 || qty > chosen.stock} onClick={logSale}>
+                <Check size={16} /> Log sale
+              </button>
+              <button className="btn-secondary wide" disabled={!chosen || qty <= 0} onClick={printBill}>
+                <Printer size={16} /> Print bill
+              </button>
+            </div>
             {justLogged && <div className="success-toast">Sale logged ✓</div>}
+
+            <div className="whatsapp-block">
+              <label className="whatsapp-label"><MessageCircle size={14} style={{ verticalAlign: "-2px" }} /> Send bill on WhatsApp (optional)</label>
+              <div className="whatsapp-fields">
+                <input type="tel" placeholder="10-digit number" value={customerPhone} maxLength={10}
+                  onChange={(e) => setCustomerPhone(e.target.value.replace(/\D/g, "").slice(0, 10))} />
+                <input placeholder="Customer name (optional)" value={customerName} onChange={(e) => setCustomerName(e.target.value)} />
+              </div>
+              <label className="whatsapp-consent">
+                <input type="checkbox" checked={customerConsent} onChange={(e) => setCustomerConsent(e.target.checked)} />
+                Customer agrees to receive product updates on WhatsApp
+              </label>
+              <button className="btn-whatsapp wide" disabled={!chosen || qty <= 0 || phoneDigits.length !== 10} onClick={sendWhatsApp}>
+                <MessageCircle size={16} /> Send via WhatsApp
+              </button>
+            </div>
+
+            {/* Only rendered visibly when printing (see .receipt-print / @media print rules) */}
+            <div className="receipt-print">
+              <div className="receipt-shop-name">{SHOP_NAME}</div>
+              <div className="receipt-line">{receiptTime.toLocaleDateString("en-IN")} {receiptTime.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</div>
+              <div className="receipt-line">Served by: {activeStaff?.name || ""}</div>
+              <div className="receipt-divider" />
+              <div className="receipt-item-row">
+                <span>{product ? product.name : ""}</span>
+                <span>{qty}{chosen ? chosen.unit : ""} × {chosen ? formatINR(chosen.price) : ""}</span>
+              </div>
+              <div className="receipt-divider" />
+              <div className="receipt-item-row receipt-total-row"><span>Total</span><span>{formatINR(total)}</span></div>
+              <div className="receipt-line">Payment: {paymentMethod}</div>
+              <div className="receipt-divider" />
+              <div className="receipt-thankyou">Thank you, visit again!</div>
+            </div>
           </div>
 
           <div className="card">
@@ -656,15 +771,16 @@ function ManagerView({ data, persist, activeStaff, tab, setTab }) {
         <div className="card">
           <h2>All your sales today</h2>
           <table className="tbl">
-            <thead><tr><th>Time</th><th>Product</th><th>Qty</th><th>Total</th></tr></thead>
+            <thead><tr><th>Time</th><th>Product</th><th>Qty</th><th>Total</th><th>Payment</th></tr></thead>
             <tbody>
               {mySalesToday.map((s) => (
                 <tr key={s.id}>
                   <td>{new Date(s.timestamp).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</td>
                   <td>{s.productName}</td><td className="mono">{s.qty}{s.unit}</td><td className="mono">{formatINR(s.total)}</td>
+                  <td>{s.paymentMethod || "—"}</td>
                 </tr>
               ))}
-              {mySalesToday.length === 0 && <tr><td colSpan={4} className="empty-note">Nothing logged yet.</td></tr>}
+              {mySalesToday.length === 0 && <tr><td colSpan={5} className="empty-note">Nothing logged yet.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -718,21 +834,80 @@ function StockGrid({ products }) {
 
 /* ---------------- admin view ---------------- */
 
-function AdminView({ data, persist, tab, setTab, onAddStaff, onUpdateStaff, onRemoveStaff }) {
+function AdminView({ data, persist, tab, setTab, customers, onAddStaff, onUpdateStaff, onRemoveStaff }) {
   return (
     <div className="content">
       <div className="tabs">
         <button className={tab === "overview" ? "tab active" : "tab"} onClick={() => setTab("overview")}>Overview</button>
         <button className={tab === "inventory" ? "tab active" : "tab"} onClick={() => setTab("inventory")}>Inventory</button>
         <button className={tab === "staff" ? "tab active" : "tab"} onClick={() => setTab("staff")}>Staff</button>
+        <button className={tab === "customers" ? "tab active" : "tab"} onClick={() => setTab("customers")}>Customers</button>
         <button className={tab === "trends" ? "tab active" : "tab"} onClick={() => setTab("trends")}>Trends</button>
         <button className={tab === "sales" ? "tab active" : "tab"} onClick={() => setTab("sales")}>Sales log</button>
       </div>
       {tab === "overview" && <StatsPanel data={data} />}
       {tab === "inventory" && <InventoryPanel data={data} persist={persist} />}
       {tab === "staff" && <StaffPanel data={data} onAddStaff={onAddStaff} onUpdateStaff={onUpdateStaff} onRemoveStaff={onRemoveStaff} />}
+      {tab === "customers" && <CustomersPanel customers={customers} />}
       {tab === "trends" && <TrendsPanel data={data} />}
       {tab === "sales" && <SalesLogPanel data={data} persist={persist} />}
+    </div>
+  );
+}
+
+function CustomersPanel({ customers }) {
+  const consented = customers.filter((c) => c.consent_marketing);
+
+  function copyConsentedNumbers() {
+    const text = consented.map((c) => c.phone).join(", ");
+    navigator.clipboard?.writeText(text);
+  }
+
+  function exportCSV() {
+    const header = "Phone,Name,Marketing Consent,First Seen,Last Seen,Visits\n";
+    const rows = customers.map((c) => [
+      c.phone, c.name || "", c.consent_marketing ? "Yes" : "No",
+      new Date(c.first_seen).toLocaleDateString("en-IN"), new Date(c.last_seen).toLocaleDateString("en-IN"), c.visit_count,
+    ].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(",")).join("\n");
+    const blob = new Blob([header + rows], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "customers.csv"; a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <div className="card">
+      <div className="card-head-row">
+        <h2><Users size={15} style={{ verticalAlign: "-2px" }} /> Customers</h2>
+        <div className="chip-row">
+          <button className="chip" onClick={copyConsentedNumbers}>Copy consented numbers</button>
+          <button className="chip" onClick={exportCSV}><Download size={12} style={{ verticalAlign: "-2px", marginRight: 3 }} />Export CSV</button>
+        </div>
+      </div>
+      <p className="hint-text">
+        Built automatically whenever a bill is sent on WhatsApp from the sales screen. Only customers marked "Yes" below agreed to receive product updates — the rest just got a receipt and shouldn't be sent marketing messages.
+      </p>
+      <div className="stat-cards" style={{ marginBottom: 16 }}>
+        <div className="stat-card"><Users size={16} /><div className="stat-card-label">Total customers</div><div className="stat-card-value mono">{customers.length}</div></div>
+        <div className="stat-card"><MessageCircle size={16} /><div className="stat-card-label">Opted in to updates</div><div className="stat-card-value mono">{consented.length}</div></div>
+      </div>
+      <table className="tbl">
+        <thead><tr><th>Phone</th><th>Name</th><th>Updates OK?</th><th>First seen</th><th>Last seen</th><th>Visits</th></tr></thead>
+        <tbody>
+          {customers.map((c) => (
+            <tr key={c.id}>
+              <td className="mono">{c.phone}</td>
+              <td>{c.name || "—"}</td>
+              <td>{c.consent_marketing ? "Yes" : "No"}</td>
+              <td>{new Date(c.first_seen).toLocaleDateString("en-IN")}</td>
+              <td>{new Date(c.last_seen).toLocaleDateString("en-IN")}</td>
+              <td className="mono">{c.visit_count}</td>
+            </tr>
+          ))}
+          {customers.length === 0 && <tr><td colSpan={6} className="empty-note">No customers saved yet — they're added when a bill is sent via WhatsApp.</td></tr>}
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -1131,6 +1306,7 @@ function SalesLogPanel({ data, persist }) {
       qty: Number(form.qty),
       pricePerUnit: Number(form.pricePerUnit),
       total: Number(form.qty) * Number(form.pricePerUnit),
+      paymentMethod: form.paymentMethod,
       timestamp: new Date(form.timestampLocal).toISOString(),
       loggedById: staffMatch ? staffMatch.id : original.loggedById,
       loggedByName: staffMatch ? staffMatch.name : form.loggedByName,
@@ -1171,11 +1347,11 @@ function SalesLogPanel({ data, persist }) {
             <span className="mono">{g.sales.length} sale{g.sales.length !== 1 ? "s" : ""} · {formatINR(g.revenue)}</span>
           </div>
           <table className="tbl">
-            <thead><tr><th>Date</th><th>Time</th><th>Product</th><th>Qty</th><th>Total</th><th>Logged by</th><th></th></tr></thead>
+            <thead><tr><th>Date</th><th>Time</th><th>Product</th><th>Qty</th><th>Total</th><th>Payment</th><th>Logged by</th><th></th></tr></thead>
             <tbody>
               {g.sales.map((s) => (
                 editingId === s.id ? (
-                  <tr key={s.id}><td colSpan={7}>
+                  <tr key={s.id}><td colSpan={8}>
                     <SaleEditForm sale={s} data={data} onCancel={() => setEditingId(null)} onSave={(form) => saveEditedSale(s.id, form)} />
                   </td></tr>
                 ) : (
@@ -1185,6 +1361,7 @@ function SalesLogPanel({ data, persist }) {
                     <td>{s.productName}</td>
                     <td className="mono">{s.qty}{s.unit}</td>
                     <td className="mono">{formatINR(s.total)}</td>
+                    <td>{s.paymentMethod || "—"}</td>
                     <td>{s.loggedByName}</td>
                     <td className="row-actions">
                       <button onClick={() => setEditingId(s.id)}><Pencil size={14} /></button>
@@ -1208,6 +1385,7 @@ function SaleEditForm({ sale, data, onCancel, onSave }) {
     unit: sale.unit,
     qty: sale.qty,
     pricePerUnit: sale.pricePerUnit,
+    paymentMethod: sale.paymentMethod || "Cash",
     loggedById: sale.loggedById || "",
     loggedByName: sale.loggedByName,
     timestampLocal: toLocalInputValue(sale.timestamp),
@@ -1238,6 +1416,9 @@ function SaleEditForm({ sale, data, onCancel, onSave }) {
       )}
       <input type="number" placeholder="Qty" value={form.qty} onChange={(e) => setForm({ ...form, qty: e.target.value })} />
       <input type="number" placeholder="Price/unit" value={form.pricePerUnit} onChange={(e) => setForm({ ...form, pricePerUnit: e.target.value })} />
+      <select value={form.paymentMethod} onChange={(e) => setForm({ ...form, paymentMethod: e.target.value })}>
+        {PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
+      </select>
       <select value={form.loggedById} onChange={(e) => {
         const s = data.staff.find((x) => x.id === e.target.value);
         setForm({ ...form, loggedById: e.target.value, loggedByName: s ? s.name : form.loggedByName });
@@ -1305,6 +1486,33 @@ const css = `
 .btn-primary:hover { background:var(--primary-dark); }
 .btn-primary:disabled { opacity:.45; cursor:not-allowed; }
 .btn-primary.wide { width:100%; justify-content:center; padding:11px; margin-top:6px; }
+.btn-secondary { display:inline-flex; align-items:center; gap:6px; font-family:inherit; font-size:13px; font-weight:600; border-radius:8px; padding:8px 13px; cursor:pointer; background:#fff; border:1.5px solid var(--primary); color:var(--primary); }
+.btn-secondary:hover { background:#EAF3EF; }
+.btn-secondary:disabled { opacity:.45; cursor:not-allowed; }
+.btn-secondary.wide { flex:1; justify-content:center; padding:11px; margin-top:6px; }
+.sale-actions-row { display:flex; gap:8px; }
+
+.whatsapp-block { margin-top:14px; padding-top:14px; border-top:1px dashed var(--line-strong); }
+.whatsapp-label { display:flex; align-items:center; gap:5px; font-size:12px; font-weight:600; color:var(--ink-soft); margin-bottom:8px; }
+.whatsapp-fields { display:flex; gap:8px; margin-bottom:8px; }
+.whatsapp-fields input { flex:1; padding:9px 10px; border-radius:8px; border:1px solid var(--line-strong); font-size:13px; font-family:inherit; min-width:0; }
+.whatsapp-consent { display:flex; align-items:flex-start; gap:7px; font-size:12px; color:var(--ink-soft); margin-bottom:10px; cursor:pointer; }
+.btn-whatsapp { display:inline-flex; align-items:center; justify-content:center; gap:6px; font-family:inherit; font-size:13px; font-weight:600; border-radius:8px; padding:11px; cursor:pointer; background:#25D366; color:#fff; border:none; width:100%; }
+.btn-whatsapp:hover { background:#1FB958; }
+.btn-whatsapp:disabled { opacity:.45; cursor:not-allowed; }
+
+.receipt-print { display:none; }
+@media print {
+  body * { visibility: hidden; }
+  .receipt-print, .receipt-print * { visibility: visible; }
+  .receipt-print { display:block; position:absolute; top:0; left:0; width:280px; margin:0 auto; padding:16px; font-family:'IBM Plex Mono', monospace; font-size:12px; color:#000; }
+  .receipt-shop-name { font-weight:700; font-size:14px; text-align:center; margin-bottom:6px; }
+  .receipt-line { margin-bottom:2px; }
+  .receipt-divider { border-top:1px dashed #000; margin:8px 0; }
+  .receipt-item-row { display:flex; justify-content:space-between; gap:10px; }
+  .receipt-total-row { font-weight:700; font-size:13px; }
+  .receipt-thankyou { text-align:center; margin-top:8px; }
+}
 
 .content { padding: 18px 20px 40px; max-width: 1100px; margin: 0 auto; }
 .tabs { display:flex; gap:6px; margin-bottom:16px; flex-wrap:wrap; }
